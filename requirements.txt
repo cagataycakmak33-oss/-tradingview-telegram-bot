@@ -1,3 +1,4 @@
 requests
 pandas
+tradingview-screener>=3.0.0
 borsapy>=0.10.2
