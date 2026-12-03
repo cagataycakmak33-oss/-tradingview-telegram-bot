@@ -1,3 +1,4 @@
+
 name: Ticaret Botu Çalışır
 
 on:
@@ -57,12 +58,25 @@ jobs:
 
           python -m pip install --upgrade pip
 
-          if [ -f requirements.txt ]; then
-          python -m pip install --no-cache-dir --index-url https://pypi.org/simple -r requirements.txt
-          else
+          if [ ! -f requirements.txt ]; then
             echo "HATA: requirements.txt bulunamadı."
             exit 1
           fi
+
+          echo "TradingView Screener paketi kontrol ediliyor..."
+
+          python -m pip index versions tradingview-screener \
+            --index-url https://pypi.org/simple
+
+          python -m pip install --no-cache-dir \
+            --index-url https://pypi.org/simple \
+            "tradingview-screener==3.2.2"
+
+          python -m pip install --no-cache-dir \
+            --index-url https://pypi.org/simple \
+            -r requirements.txt
+
+          echo "Bütün paketler başarıyla kuruldu."
 
       - name: Seans boyunca 5 dakikada bir tarama yap
         shell: bash
