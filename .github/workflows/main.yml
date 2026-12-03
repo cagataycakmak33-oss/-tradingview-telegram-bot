@@ -1,10 +1,10 @@
-
 name: Ticaret Botu Çalışır
 
 on:
   schedule:
     - cron: "55 6 * * 1-5"
     - cron: "0 11 * * 1-5"
+
   workflow_dispatch:
     inputs:
       session_mode:
@@ -59,8 +59,21 @@ jobs:
             exit 1
           fi
 
-          echo "Bağımlılıklar yükleniyor..."
-          pip install --no-cache-dir -r requirements.txt
+          echo "TradingView bağımlılığı yükleniyor..."
+
+          python -m pip install \
+            --index-url https://pypi.org/simple \
+            --no-cache-dir \
+            tradingview-screener==3.2.2
+
+          echo "Diğer bağımlılıklar yükleniyor..."
+
+          python -m pip install \
+            --index-url https://pypi.org/simple \
+            --no-cache-dir \
+            -r requirements.txt
+
+          echo "Bağımlılıklar başarıyla yüklendi."
 
       - name: Telegram bilgilerini kontrol et
         shell: bash
@@ -80,6 +93,8 @@ jobs:
             exit 1
           fi
 
+          echo "Telegram bilgileri kontrol edildi."
+
       - name: Seans ve 5 dakikalık tarama döngüsü
         shell: bash
         env:
@@ -98,7 +113,10 @@ jobs:
           MAX_FAILED_SCANS=5
 
           get_minute_of_day() {
-            echo $((10#$(date +%H) * 60 + 10#$(date +%M)))
+            local hour minute
+            hour=$(date +%H)
+            minute=$(date +%M)
+            echo $((10#$hour * 60 + 10#$minute))
           }
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -111,14 +129,17 @@ jobs:
               SESSION_END=$MORNING_END
               echo "Manuel sabah seansı seçildi."
             fi
+
           elif [ "$SCHEDULE_CRON" = "55 6 * * 1-5" ]; then
             SESSION_START=$MORNING_START
             SESSION_END=$MORNING_END
             echo "Otomatik sabah seansı başladı."
+
           elif [ "$SCHEDULE_CRON" = "0 11 * * 1-5" ]; then
             SESSION_START=$AFTERNOON_START
             SESSION_END=$AFTERNOON_END
             echo "Otomatik öğleden sonra seansı başladı."
+
           else
             echo "HATA: Seans belirlenemedi."
             exit 1
@@ -130,6 +151,7 @@ jobs:
           fi
 
           while true; do
+
             CURRENT_MINUTE=$(get_minute_of_day)
 
             if [ "$CURRENT_MINUTE" -ge "$SESSION_END" ]; then
@@ -138,15 +160,15 @@ jobs:
             fi
 
             if [ "$CURRENT_MINUTE" -lt "$SESSION_START" ]; then
-              WAIT_MINUTES=$((SESSION_START - CURRENT_MINUTE))
-              echo "Seans başlangıcı bekleniyor: $WAIT_MINUTES dakika."
+              echo "Seans başlangıcı bekleniyor."
               sleep 60
               continue
             fi
 
-            echo "-----------------------------------"
+            echo "==================================="
             echo "Tarama zamanı: $(date '+%d.%m.%Y %H:%M:%S')"
             echo "5 dakikalık tarama başlatılıyor."
+            echo "==================================="
 
             if python -u main.py; then
               FAILED_SCANS=0
@@ -156,7 +178,7 @@ jobs:
               echo "Tarama hatası: $FAILED_SCANS"
 
               if [ "$FAILED_SCANS" -ge "$MAX_FAILED_SCANS" ]; then
-                echo "Arka arkaya çok fazla tarama hatası."
+                echo "Arka arkaya 5 tarama başarısız oldu."
                 exit 1
               fi
             fi
@@ -170,7 +192,10 @@ jobs:
 
             echo "Sonraki tarama için 5 dakika bekleniyor."
             sleep "$INTERVAL"
+
           done
+
+          echo "Tarama döngüsü tamamlandı."
 
       - name: Hisse kayıtlarını GitHub'a kaydet
         if: always()
@@ -181,11 +206,24 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          if [ ! -f gonderilen_hisseler.txt ]; then
+            echo "Hisse kayıt dosyası bulunamadı."
+            exit 0
+          fi
+
           git add gonderilen_hisseler.txt
 
           if git diff --cached --quiet; then
             echo "Kaydedilecek yeni hisse kaydı yok."
           else
             git commit -m "Hisse gönderim kayıtlarını güncelle"
-            git push origin HEAD:${GITHUB_REF_NAME}
+
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+
+            if [ $? -ne 0 ]; then
+              echo "HATA: Hisse kayıtları GitHub'a gönderilemedi."
+              exit 1
+            fi
+
+            echo "Hisse kayıtları başarıyla kaydedildi."
           fi
