@@ -3,22 +3,18 @@ name: Ticaret Botu Çalışır
 
 on:
   schedule:
-    # Türkiye saati 09:55
     - cron: "55 6 * * 1-5"
-
-    # Türkiye saati 14:00
     - cron: "0 11 * * 1-5"
-
   workflow_dispatch:
     inputs:
       session_mode:
         description: "Çalıştırılacak seans"
         required: true
+        default: morning
         type: choice
         options:
           - morning
           - afternoon
-        default: morning
 
 permissions:
   contents: write
@@ -28,14 +24,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  ticaret-botu:
+  run-bot:
     runs-on: ubuntu-latest
     timeout-minutes: 270
 
     env:
       TZ: Europe/Istanbul
-      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       EVENT_NAME: ${{ github.event_name }}
       SCHEDULE_CRON: ${{ github.event.schedule }}
       MANUAL_MODE: ${{ inputs.session_mode }}
@@ -50,6 +44,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: Bağımlılıkları yükle
         shell: bash
@@ -63,23 +59,32 @@ jobs:
             exit 1
           fi
 
-          echo "TradingView Screener paketi kontrol ediliyor..."
+          echo "Bağımlılıklar yükleniyor..."
+          pip install --no-cache-dir -r requirements.txt
 
-          python -m pip index versions tradingview-screener \
-            --index-url https://pypi.org/simple
-
-          python -m pip install --no-cache-dir \
-            --index-url https://pypi.org/simple \
-            "tradingview-screener==3.2.2"
-
-          python -m pip install --no-cache-dir \
-            --index-url https://pypi.org/simple \
-            -r requirements.txt
-
-          echo "Bütün paketler başarıyla kuruldu."
-
-      - name: Seans boyunca 5 dakikada bir tarama yap
+      - name: Telegram bilgilerini kontrol et
         shell: bash
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ]; then
+            echo "HATA: TELEGRAM_BOT_TOKEN tanımlanmamış."
+            exit 1
+          fi
+
+          if [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
+            echo "HATA: TELEGRAM_CHAT_ID tanımlanmamış."
+            exit 1
+          fi
+
+      - name: Seans ve 5 dakikalık tarama döngüsü
+        shell: bash
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set -uo pipefail
           export TZ="Europe/Istanbul"
@@ -88,160 +93,99 @@ jobs:
           MORNING_END=840
           AFTERNOON_START=840
           AFTERNOON_END=1080
-
           INTERVAL=300
           FAILED_SCANS=0
+          MAX_FAILED_SCANS=5
 
           get_minute_of_day() {
-            local hour minute
-            hour=$(date +%H)
-            minute=$(date +%M)
-            echo $((10#$hour * 60 + 10#$minute))
+            echo $((10#$(date +%H) * 60 + 10#$(date +%M)))
           }
 
-          echo "=========================================="
-          echo "5 DAKIKALIK TICARET BOTU BASLIYOR"
-          echo "Türkiye saati: $(date '+%Y-%m-%d %H:%M:%S')"
-          echo "UTC saati: $(date -u '+%Y-%m-%d %H:%M:%S')"
-          echo "Tetikleme: ${EVENT_NAME}"
-          echo "Cron: ${SCHEDULE_CRON:-manuel}"
-          echo "=========================================="
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$MANUAL_MODE" = "afternoon" ]; then
+              SESSION_START=$AFTERNOON_START
+              SESSION_END=$AFTERNOON_END
+              echo "Manuel öğleden sonra seansı seçildi."
+            else
+              SESSION_START=$MORNING_START
+              SESSION_END=$MORNING_END
+              echo "Manuel sabah seansı seçildi."
+            fi
+          elif [ "$SCHEDULE_CRON" = "55 6 * * 1-5" ]; then
+            SESSION_START=$MORNING_START
+            SESSION_END=$MORNING_END
+            echo "Otomatik sabah seansı başladı."
+          elif [ "$SCHEDULE_CRON" = "0 11 * * 1-5" ]; then
+            SESSION_START=$AFTERNOON_START
+            SESSION_END=$AFTERNOON_END
+            echo "Otomatik öğleden sonra seansı başladı."
+          else
+            echo "HATA: Seans belirlenemedi."
+            exit 1
+          fi
 
-          DAY_OF_WEEK=$(date +%u)
-
-          if [ "$DAY_OF_WEEK" -gt 5 ]; then
+          if [ "$(date +%u)" -gt 5 ]; then
             echo "Hafta sonu. Bot çalıştırılmayacak."
             exit 0
           fi
 
-          # Seans belirleme
-          if [ "$EVENT_NAME" = "schedule" ]; then
-            case "$SCHEDULE_CRON" in
-              "55 6 * * 1-5")
-                MODE="morning"
-                ;;
-              "0 11 * * 1-5")
-                MODE="afternoon"
-                ;;
-              *)
-                echo "Tanınmayan cron: $SCHEDULE_CRON"
-                exit 1
-                ;;
-            esac
-          else
-            MODE="${MANUAL_MODE:-morning}"
-          fi
-
-          # Seans saatlerini belirle
-          case "$MODE" in
-            morning)
-              START_TOTAL=$MORNING_START
-              END_TOTAL=$MORNING_END
-
-              echo "SABAH TARAMA MODU"
-              echo "09:55 - 14:00"
-              ;;
-            afternoon)
-              START_TOTAL=$AFTERNOON_START
-              END_TOTAL=$AFTERNOON_END
-
-              echo "ÖĞLEDEN SONRA TARAMA MODU"
-              echo "14:00 - 18:00"
-              ;;
-            *)
-              echo "HATA: Tanınmayan seans: $MODE"
-              exit 1
-              ;;
-          esac
-
-          # Seans başlangıcını bekle
           while true; do
-            NOW=$(get_minute_of_day)
+            CURRENT_MINUTE=$(get_minute_of_day)
 
-            if [ "$NOW" -ge "$END_TOTAL" ]; then
-              echo "Seans bitiş saati geçmiş."
-              echo "Workflow kapatılıyor."
-              exit 0
-            fi
-
-            if [ "$NOW" -ge "$START_TOTAL" ]; then
+            if [ "$CURRENT_MINUTE" -ge "$SESSION_END" ]; then
+              echo "Seans sona erdi."
               break
             fi
 
-            echo "Seans başlangıcı bekleniyor..."
-            echo "Türkiye saati: $(date '+%H:%M:%S')"
-
-            sleep 30
-          done
-
-          echo "İlk tarama zamanı: $(date '+%Y-%m-%d %H:%M:%S')"
-
-          # Beş dakikalık tarama döngüsü
-          while true; do
-
-            NOW=$(get_minute_of_day)
-
-            if [ "$NOW" -ge "$END_TOTAL" ]; then
-              echo "Seans bitiş saatine ulaşıldı."
-              break
+            if [ "$CURRENT_MINUTE" -lt "$SESSION_START" ]; then
+              WAIT_MINUTES=$((SESSION_START - CURRENT_MINUTE))
+              echo "Seans başlangıcı bekleniyor: $WAIT_MINUTES dakika."
+              sleep 60
+              continue
             fi
 
-            echo "------------------------------------------"
-            echo "Tarama başlıyor: $(date '+%Y-%m-%d %H:%M:%S')"
+            echo "-----------------------------------"
+            echo "Tarama zamanı: $(date '+%d.%m.%Y %H:%M:%S')"
+            echo "5 dakikalık tarama başlatılıyor."
 
             if python -u main.py; then
+              FAILED_SCANS=0
               echo "Tarama başarıyla tamamlandı."
             else
-              SCAN_EXIT=$?
-
               FAILED_SCANS=$((FAILED_SCANS + 1))
+              echo "Tarama hatası: $FAILED_SCANS"
 
-              echo "UYARI: Tarama başarısız."
-              echo "Hata kodu: $SCAN_EXIT"
-              echo "Başarısız tarama sayısı: $FAILED_SCANS"
+              if [ "$FAILED_SCANS" -ge "$MAX_FAILED_SCANS" ]; then
+                echo "Arka arkaya çok fazla tarama hatası."
+                exit 1
+              fi
             fi
 
-            NOW=$(get_minute_of_day)
+            CURRENT_MINUTE=$(get_minute_of_day)
 
-            if [ "$NOW" -ge "$END_TOTAL" ]; then
-              echo "Seans bitti. Yeni tarama yapılmayacak."
+            if [ "$CURRENT_MINUTE" -ge "$SESSION_END" ]; then
+              echo "Seans tamamlandı."
               break
             fi
 
-            # Sonraki 5 dakikalık zaman dilimine kadar bekle
-            CURRENT_EPOCH=$(date +%s)
-
-            WAIT_SECONDS=$((INTERVAL - CURRENT_EPOCH % INTERVAL))
-
-            echo "Bir sonraki tarama için ${WAIT_SECONDS} saniye bekleniyor."
-
-            sleep "$WAIT_SECONDS"
-
+            echo "Sonraki tarama için 5 dakika bekleniyor."
+            sleep "$INTERVAL"
           done
 
-          echo "=========================================="
-          echo "TARAMA DÖNGÜSÜ TAMAMLANDI"
-          echo "Seans: $MODE"
-          echo "Başarısız tarama sayısı: $FAILED_SCANS"
-          echo "Türkiye saati: $(date '+%Y-%m-%d %H:%M:%S')"
-          echo "UTC saati: $(date -u '+%Y-%m-%d %H:%M:%S')"
-          echo "=========================================="
-
-      - name: Hisse kayıtlarını kaydet
+      - name: Hisse kayıtlarını GitHub'a kaydet
         if: always()
         shell: bash
         run: |
-          set -euo pipefail
+          set +e
 
           git config user.name "github-actions[bot]"
-          git config user.email \
-            "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add -f gonderilen_hisseler.txt 2>/dev/null || true
+          git add gonderilen_hisseler.txt
 
-          if ! git diff --cached --quiet; then
-            git commit -m "Hisse gönderim kayıtlarını güncelle"
-            git push
-          else
+          if git diff --cached --quiet; then
             echo "Kaydedilecek yeni hisse kaydı yok."
+          else
+            git commit -m "Hisse gönderim kayıtlarını güncelle"
+            git push origin HEAD:${GITHUB_REF_NAME}
           fi
